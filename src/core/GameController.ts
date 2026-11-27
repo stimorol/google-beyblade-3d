@@ -17,14 +17,26 @@ import type {
   WallHitEvent,
 } from '../types';
 import { ARENAS } from '../data/arenas';
-import { CHARACTERS, svgToDataUrl } from '../data/characters';
-import { renderCharacterCanvas } from './ImageProcessor';
+import { CHARACTERS, getCharacterById, svgToDataUrl } from '../data/characters';
+import { buildCustomCharacter, processCustomImage, renderCharacterCanvas } from './ImageProcessor';
 import { createTopAssembly, detachTopIntoBurstPieces, disposeTopAssembly, type TopVisualAssembly } from './TopFactory';
 import { SceneManager } from './SceneManager';
 import { VFXManager } from './VFXManager';
 import { PhysicsEngine } from './PhysicsEngine';
 import { AudioEngine } from './AudioEngine';
 import { loadProfile, recordMatchToProfile } from '../utils/Storage';
+import { RoomHost } from '../net/RoomHost';
+import type { RemotePlayerHudSnapshot, RemoteTeamSlotSummary } from '../net/protocol';
+
+export interface RemoteLobbyState {
+  active: boolean;
+  roomCode: string;
+  error: string;
+  p1Connected: boolean;
+  p2Connected: boolean;
+  p1Ready: boolean;
+  p2Ready: boolean;
+}
 
 export interface FloatingTextPayload {
   screenX: number;
@@ -52,6 +64,7 @@ export interface GameUICallbacks {
   onPauseChange: (paused: boolean) => void;
   onCameraModeChange: (mode: CameraMode) => void;
   onMatchFinished: (stats: MatchStats) => void;
+  onRemoteLobbyChange: (state: RemoteLobbyState) => void;
 }
 
 interface ScheduledTimer {
@@ -64,7 +77,11 @@ export class GameController {
   public vfx: VFXManager;
   public physics: PhysicsEngine;
   public audio: AudioEngine;
+  public roomHost: RoomHost;
   private cb: GameUICallbacks;
+  private remoteError = '';
+  private remoteHudAccum = 0;
+  private remoteLaunchAccum = 0;
 
   public phase: GamePhase = 'MENU';
   public paused = false;
@@ -150,6 +167,100 @@ export class GameController {
     this.audio = new AudioEngine();
     this.audio.configure(profile.sfxVolume, profile.bgmVolume, profile.sfxMuted, profile.bgmMuted);
 
+    this.roomHost = new RoomHost({
+      onRoomOpen: () => {
+        this.remoteError = '';
+        this.emitRemoteLobby();
+      },
+      onRoomError: (msg) => {
+        this.remoteError = msg;
+        this.emitRemoteLobby();
+      },
+      onPlayerConnected: (p, name) => {
+        if (p === 1) this.p1Name = name;
+        else this.p2Name = name;
+        this.audio.playUiClick(820);
+        this.roomHost.sendTo(p, {
+          type: 'welcome',
+          player: p,
+          roomCode: this.roomHost.roomCode,
+          format: this.format,
+          phase: this.phase,
+          team: this.serializeTeam(p),
+          ready: false,
+        });
+        this.syncRemoteLobbies();
+        this.cb.onTeamsChanged();
+        this.emitRemoteLobby();
+      },
+      onPlayerDisconnected: (p) => {
+        this.touchMove[p].x = 0;
+        this.touchMove[p].z = 0;
+        this.syncRemoteLobbies();
+        this.emitRemoteLobby();
+      },
+      onPlayerRename: (p, name) => {
+        if (p === 1) this.p1Name = name;
+        else this.p2Name = name;
+        this.cb.onTeamsChanged();
+        this.syncRemoteLobbies();
+        this.emitRemoteLobby();
+      },
+      onPlayerPickChar: (p, charId) => {
+        if (this.phase !== 'MENU') return;
+        const char = getCharacterById(charId);
+        if (!char) return;
+        this.addCharacterToPlayer(p, char);
+      },
+      onPlayerRemoveSlot: (p, idx) => {
+        if (this.phase !== 'MENU') return;
+        this.removeCharacterAt(p, idx);
+      },
+      onPlayerRandomize: (p) => {
+        if (this.phase !== 'MENU') return;
+        this.randomizeTeam(p);
+      },
+      onPlayerCustomChar: (p, payload) => {
+        if (this.phase !== 'MENU') return;
+        const img = new Image();
+        img.onload = () => {
+          const processed = processCustomImage(img, true, 34);
+          const customChar = buildCustomCharacter(
+            payload.name,
+            processed,
+            processed.suggestedType,
+            processed.suggestedSpin
+          );
+          this.addCharacterToPlayer(p, customChar);
+        };
+        img.src = payload.dataUrl;
+      },
+      onPlayerReadyToggle: (p, ready) => {
+        if (this.phase !== 'MENU') return;
+        this.roomHost.setPlayerReady(p, ready);
+        this.audio.playUiClick(ready ? 880 : 520);
+        this.syncRemoteLobbies();
+        this.emitRemoteLobby();
+        // Auto-start when BOTH connected phones are ready and teams are full!
+        if (
+          this.roomHost.isPlayerConnected(1) &&
+          this.roomHost.isPlayerConnected(2) &&
+          this.roomHost.isPlayerReady(1) &&
+          this.roomHost.isPlayerReady(2) &&
+          this.canStartMatch()
+        ) {
+          this.schedule(0.55, () => {
+            if (this.phase === 'MENU' && this.canStartMatch()) this.startMatch();
+          });
+        }
+      },
+      onPlayerLaunchStance: (p, stance) => this.setLaunchStance(p, stance),
+      onPlayerLaunchLock: (p) => this.lockLaunch(p),
+      onPlayerMove: (p, x, z) => this.setTouchMove(p, x, z),
+      onPlayerDash: (p) => this.triggerTouchDash(p),
+      onPlayerUlt: (p) => this.triggerTouchUlt(p),
+    });
+
     this.bindGlobalEvents(canvasContainer);
   }
 
@@ -163,6 +274,11 @@ export class GameController {
     this.cb.onArenaChange(ARENAS[this.arenaId]);
     this.cb.onPhaseChange('MENU');
     this.cb.onTeamsChanged();
+
+    if (this.controlMode === 'remote') {
+      this.roomHost.start();
+    }
+    this.emitRemoteLobby();
 
     this.lastFrameTime = performance.now();
     this.loop(this.lastFrameTime);
@@ -268,12 +384,83 @@ export class GameController {
     const cap = this.getTeamCapacity();
     if (this.p1Team.length > cap) this.p1Team.length = cap;
     if (this.p2Team.length > cap) this.p2Team.length = cap;
+    this.roomHost.resetReadyStates();
     this.cb.onTeamsChanged();
+    this.syncRemoteLobbies();
+    this.emitRemoteLobby();
   }
 
   public setControlMode(mode: ControlMode): void {
+    const prev = this.controlMode;
     this.controlMode = mode;
+    if (mode === 'remote' && prev !== 'remote') {
+      this.remoteError = '';
+      this.roomHost.start();
+    } else if (mode !== 'remote' && prev === 'remote') {
+      this.roomHost.stop();
+    }
     this.cb.onTeamsChanged();
+    this.emitRemoteLobby();
+  }
+
+  public refreshRemoteRoom(): void {
+    if (this.controlMode !== 'remote') return;
+    this.remoteError = '';
+    this.roomHost.start();
+    this.emitRemoteLobby();
+  }
+
+  private getCharIconUrl(char: CharacterDef): string {
+    return char.customDataUrl ?? char.imageUrl ?? (char.svgMarkup ? svgToDataUrl(char.svgMarkup) : '');
+  }
+
+  private serializeTeam(player: 1 | 2): RemoteTeamSlotSummary[] {
+    const team = player === 1 ? this.p1Team : this.p2Team;
+    return team.map((c) => ({ id: c.id, name: c.name, iconUrl: this.getCharIconUrl(c) }));
+  }
+
+  private syncRemoteLobbies(): void {
+    if (this.controlMode !== 'remote') return;
+    for (const p of [1, 2] as const) {
+      if (!this.roomHost.isPlayerConnected(p)) continue;
+      const opp: 1 | 2 = p === 1 ? 2 : 1;
+      this.roomHost.sendTo(p, {
+        type: 'lobby_sync',
+        format: this.format,
+        phase: this.phase,
+        team: this.serializeTeam(p),
+        ready: this.roomHost.isPlayerReady(p),
+        opponentConnected: this.roomHost.isPlayerConnected(opp),
+        opponentName: opp === 1 ? this.p1Name : this.p2Name,
+        opponentReady: this.roomHost.isPlayerReady(opp),
+      });
+    }
+  }
+
+  private emitRemoteLobby(): void {
+    this.cb.onRemoteLobbyChange({
+      active: this.controlMode === 'remote',
+      roomCode: this.roomHost.roomCode,
+      error: this.remoteError,
+      p1Connected: this.roomHost.isPlayerConnected(1),
+      p2Connected: this.roomHost.isPlayerConnected(2),
+      p1Ready: this.roomHost.isPlayerReady(1),
+      p2Ready: this.roomHost.isPlayerReady(2),
+    });
+  }
+
+  public addCharacterToPlayer(player: 1 | 2, char: CharacterDef): boolean {
+    const cap = this.getTeamCapacity();
+    const team = player === 1 ? this.p1Team : this.p2Team;
+    if (team.length >= cap) return false;
+    this.audio.playUiClick(player === 1 ? 620 : 740);
+    team.push(char);
+    this.roomHost.setPlayerReady(player, false);
+    void this.setPreviewCharacter(player, char);
+    this.cb.onTeamsChanged();
+    this.syncRemoteLobbies();
+    this.emitRemoteLobby();
+    return true;
   }
 
   public getNextPickTarget(): { player: 1 | 2; slotIndex: number } | null {
@@ -286,16 +473,7 @@ export class GameController {
   public addCharacterToNextSlot(char: CharacterDef): boolean {
     const target = this.getNextPickTarget();
     if (!target) return false;
-    this.audio.playUiClick(target.player === 1 ? 620 : 740);
-    if (target.player === 1) {
-      this.p1Team.push(char);
-      void this.setPreviewCharacter(1, char);
-    } else {
-      this.p2Team.push(char);
-      void this.setPreviewCharacter(2, char);
-    }
-    this.cb.onTeamsChanged();
-    return true;
+    return this.addCharacterToPlayer(target.player, char);
   }
 
   public removeCharacterAt(player: 1 | 2, idx: number): void {
@@ -303,9 +481,12 @@ export class GameController {
     if (idx < 0 || idx >= team.length) return;
     this.audio.playUiClick(440);
     team.splice(idx, 1);
-    const last = team[team.length - 1] ?? CHARACTERS[player === 1 ? 0 : 2];
+    this.roomHost.setPlayerReady(player, false);
+    const last = team[team.length - 1] ?? CHARACTERS[player === 1 ? 2 : 5];
     void this.setPreviewCharacter(player, last);
     this.cb.onTeamsChanged();
+    this.syncRemoteLobbies();
+    this.emitRemoteLobby();
   }
 
   public randomizeTeam(player: 1 | 2): void {
@@ -320,7 +501,10 @@ export class GameController {
       this.p2Team = picked;
       void this.setPreviewCharacter(2, picked[0]);
     }
+    this.roomHost.setPlayerReady(player, false);
     this.cb.onTeamsChanged();
+    this.syncRemoteLobbies();
+    this.emitRemoteLobby();
   }
 
   public randomizeBothTeams(): void {
@@ -463,6 +647,7 @@ export class GameController {
     this.cb.onPhaseChange('PLAYING');
     this.audio.startSpinVoices();
     this.cb.onHudUpdate(this.top1State, this.top2State, this.p1ActiveIdx, this.p2ActiveIdx, this.matchElapsed);
+    if (this.controlMode === 'remote') this.pushRemoteBattleHud();
   }
 
   private async spawnActiveTop(player: 1 | 2, idx: number, launch?: LaunchConfig): Promise<void> {
@@ -554,8 +739,11 @@ export class GameController {
     this.sceneManager.setPedestalsVisible(true);
 
     this.phase = 'MENU';
+    this.roomHost.resetReadyStates();
     this.cb.onPauseChange(false);
     this.cb.onPhaseChange('MENU');
+    this.syncRemoteLobbies();
+    this.emitRemoteLobby();
 
     const p1Show = this.p1Team[this.p1Team.length - 1] ?? CHARACTERS.find((c) => c.id === 'chrome') ?? CHARACTERS[0];
     const p2Show = this.p2Team[this.p2Team.length - 1] ?? CHARACTERS.find((c) => c.id === 'gemini') ?? CHARACTERS[5];
@@ -589,8 +777,10 @@ export class GameController {
 
   private buildInputFor(player: 1 | 2): PlayerInput {
     const isHuman =
-      (player === 1 && this.controlMode !== 'ai_vs_ai') ||
-      (player === 2 && this.controlMode === 'p1_vs_p2');
+      this.controlMode === 'remote'
+        ? this.roomHost.isPlayerConnected(player) || (player === 1 && !this.roomHost.isPlayerConnected(2))
+        : (player === 1 && this.controlMode !== 'ai_vs_ai') ||
+          (player === 2 && this.controlMode === 'p1_vs_p2');
 
     if (!isHuman) {
       const me = player === 1 ? this.top1State : this.top2State;
@@ -727,6 +917,9 @@ export class GameController {
       this.vfx.spawnShockwave(ev.x, ev.y, ev.z, sparkColor, anyCrit ? 8.5 : 5.8, 0.34);
       this.vfx.addShake(anyCrit ? 1.85 : ev.isXDash ? 1.55 : 0.85);
       this.cb.onImpactFlash(sparkColor, anyCrit ? 0.22 : 0.12);
+      if (this.controlMode === 'remote') {
+        this.roomHost.broadcast({ type: 'haptic', pattern: anyCrit ? [35, 25, 55] : 28 });
+      }
     } else {
       this.vfx.addShake(0.35);
     }
@@ -982,6 +1175,18 @@ export class GameController {
 
       this.cb.onPhaseChange('GAMEOVER');
       this.cb.onMatchFinished(stats);
+
+      if (this.controlMode === 'remote') {
+        this.roomHost.broadcast({
+          type: 'match_over',
+          winner,
+          p1Name: this.p1Name,
+          p2Name: this.p2Name,
+          p1Score: this.p1Score,
+          p2Score: this.p2Score,
+          mvpName: mvp?.charName ?? '',
+        });
+      }
     });
   }
 
@@ -1064,11 +1269,19 @@ export class GameController {
     }
 
     // Auto-lock AI players smoothly near the sweet spot around 1.2s..1.7s
-    if (this.controlMode === 'ai_vs_ai' && !this.launchP1.locked && this.launchElapsed > 1.05) {
+    const p1IsAI =
+      this.controlMode === 'ai_vs_ai' ||
+      (this.controlMode === 'remote' && !this.roomHost.isPlayerConnected(1) && this.roomHost.isPlayerConnected(2));
+    const p2IsAI =
+      this.controlMode === 'ai_vs_ai' ||
+      this.controlMode === 'p1_vs_ai' ||
+      (this.controlMode === 'remote' && !this.roomHost.isPlayerConnected(2));
+
+    if (p1IsAI && !this.launchP1.locked && this.launchElapsed > 1.05) {
       const c1 = this.getLaunchCursorPercent(1);
       if ((c1 >= 73 && c1 <= 90) || this.launchElapsed > 1.85) this.lockLaunch(1);
     }
-    if (this.controlMode !== 'p1_vs_p2' && !this.launchP2.locked && this.launchElapsed > 1.15) {
+    if (p2IsAI && !this.launchP2.locked && this.launchElapsed > 1.15) {
       const c2 = this.getLaunchCursorPercent(2);
       if ((c2 >= 72 && c2 <= 91) || this.launchElapsed > 1.9) this.lockLaunch(2);
     }
@@ -1078,12 +1291,34 @@ export class GameController {
       this.launchElapsed = Math.max(this.launchElapsed, 1.96);
     }
 
-    this.cb.onLaunchTick(
-      this.getLaunchCursorPercent(1),
-      this.getLaunchCursorPercent(2),
-      this.launchP1,
-      this.launchP2
-    );
+    const c1Now = this.getLaunchCursorPercent(1);
+    const c2Now = this.getLaunchCursorPercent(2);
+
+    this.cb.onLaunchTick(c1Now, c2Now, this.launchP1, this.launchP2);
+
+    // Sync launch gauge to connected phone controllers at 20Hz
+    if (this.controlMode === 'remote') {
+      this.remoteLaunchAccum += rawDt;
+      if (this.remoteLaunchAccum >= 0.05) {
+        this.remoteLaunchAccum = 0;
+        this.roomHost.sendTo(1, {
+          type: 'launch_sync',
+          cursor: c1Now,
+          stance: this.launchP1.stance,
+          locked: this.launchP1.locked,
+          isPerfect: this.launchP1.isPerfect,
+          power: this.launchP1.power,
+        });
+        this.roomHost.sendTo(2, {
+          type: 'launch_sync',
+          cursor: c2Now,
+          stance: this.launchP2.stance,
+          locked: this.launchP2.locked,
+          isPerfect: this.launchP2.isPerfect,
+          power: this.launchP2.power,
+        });
+      }
+    }
   }
 
   private updateBattleLoop(rawDt: number, gameDt: number, arena: ArenaConfig): void {
@@ -1136,6 +1371,61 @@ export class GameController {
     if (this.hudAccum >= 0.032) {
       this.hudAccum = 0;
       this.cb.onHudUpdate(this.top1State, this.top2State, this.p1ActiveIdx, this.p2ActiveIdx, this.matchElapsed);
+    }
+
+    // Push live combat HUD snapshots to connected smartphone controllers at ~16Hz
+    if (this.controlMode === 'remote' && (this.phase === 'PLAYING' || this.phase === 'ROUND_TRANSITION')) {
+      this.remoteHudAccum += rawDt;
+      if (this.remoteHudAccum >= 0.062) {
+        this.remoteHudAccum = 0;
+        this.pushRemoteBattleHud();
+      }
+    }
+  }
+
+  private pushRemoteBattleHud(): void {
+    const cap = this.getTeamCapacity();
+    const buildSnap = (p: 1 | 2, st: ActiveTopState | null, idx: number): RemotePlayerHudSnapshot => {
+      const char = st?.char ?? (p === 1 ? this.p1Team[Math.min(idx, this.p1Team.length - 1)] : this.p2Team[Math.min(idx, this.p2Team.length - 1)]);
+      return {
+        connected: this.roomHost.isPlayerConnected(p),
+        name: p === 1 ? this.p1Name : this.p2Name,
+        topName: char?.name ?? '-',
+        topIcon: char ? this.getCharIconUrl(char) : '',
+        hp: st?.hp ?? 0,
+        maxHp: st?.maxHp ?? 1000,
+        rpm: st?.rpm ?? 0,
+        maxRpm: st?.maxRpm ?? 8000,
+        dashEnergy: st?.dashEnergy ?? 0,
+        ultGauge: st?.ultGauge ?? 0,
+        ultName: char?.ultimate.name ?? 'ULT',
+        ultReady: (st?.ultGauge ?? 0) >= 100,
+        alive: Boolean(st?.alive),
+        activeIdx: idx,
+        teamSize: cap,
+      };
+    };
+
+    const s1 = buildSnap(1, this.top1State, this.p1ActiveIdx);
+    const s2 = buildSnap(2, this.top2State, this.p2ActiveIdx);
+
+    if (this.roomHost.isPlayerConnected(1)) {
+      this.roomHost.sendTo(1, {
+        type: 'battle_hud',
+        phase: this.phase,
+        self: s1,
+        oppName: s2.topName,
+        oppHpPct: (s2.hp / Math.max(1, s2.maxHp)) * 100,
+      });
+    }
+    if (this.roomHost.isPlayerConnected(2)) {
+      this.roomHost.sendTo(2, {
+        type: 'battle_hud',
+        phase: this.phase,
+        self: s2,
+        oppName: s1.topName,
+        oppHpPct: (s1.hp / Math.max(1, s1.maxHp)) * 100,
+      });
     }
   }
 
@@ -1190,6 +1480,7 @@ export class GameController {
 
   public dispose(): void {
     cancelAnimationFrame(this.rafId);
+    this.roomHost.stop();
     this.audio.stopSpinVoices();
     this.audio.stopBgm();
     this.clearBattleTops();

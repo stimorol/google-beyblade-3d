@@ -12,9 +12,11 @@ import type {
   SpinDirection,
   TopType,
 } from '../types';
+import QRCode from 'qrcode';
 import { CHARACTERS, TYPE_META, getCharacterById, svgToDataUrl } from '../data/characters';
 import { buildCustomCharacter, processCustomImage, type ProcessedImageResult } from '../core/ImageProcessor';
-import type { FloatingTextPayload, GameController } from '../core/GameController';
+import type { FloatingTextPayload, GameController, RemoteLobbyState } from '../core/GameController';
+import { buildJoinUrl } from '../net/protocol';
 import { downloadMatchReportPng } from './ReportExporter';
 import { loadProfile, saveProfile, updateProfilePreferences } from '../utils/Storage';
 
@@ -166,12 +168,26 @@ export class UIManager {
     // Dialogs
     uploadDialog: document.getElementById('upload-dialog') as HTMLDialogElement,
     settingsDialog: document.getElementById('settings-dialog') as HTMLDialogElement,
+    qrDialog: document.getElementById('qr-dialog') as HTMLDialogElement,
+
+    // Remote Lobby
+    remoteLobbyBar: document.getElementById('remote-lobby-bar')!,
+    remoteQrThumb: document.getElementById('remote-qr-thumb') as HTMLImageElement,
+    remoteRoomCode: document.getElementById('remote-room-code')!,
+    remoteP1Badge: document.getElementById('remote-p1-badge')!,
+    remoteP2Badge: document.getElementById('remote-p2-badge')!,
+    qrModalImg: document.getElementById('qr-modal-img') as HTMLImageElement,
+    qrModalCode: document.getElementById('qr-modal-code')!,
+    qrModalUrl: document.getElementById('qr-modal-url')!,
   };
+
+  private lastQrRoomCode = '';
 
   public bindController(game: GameController): void {
     this.game = game;
     enhanceDialog(this.el.uploadDialog);
     enhanceDialog(this.el.settingsDialog);
+    enhanceDialog(this.el.qrDialog);
 
     const profile = loadProfile();
     this.el.p1NameInput.value = profile.p1Name;
@@ -179,6 +195,7 @@ export class UIManager {
 
     this.buildCharacterGrid();
     this.wireMenuEvents();
+    this.wireRemoteEvents();
     this.wireLaunchEvents();
     this.wireHudAndTouchEvents();
     this.wireUploadDialog();
@@ -298,6 +315,85 @@ export class UIManager {
     document.getElementById('btn-p2-random')!.addEventListener('click', () => this.game.randomizeTeam(2));
     document.getElementById('btn-random-all')!.addEventListener('click', () => this.game.randomizeBothTeams());
     document.getElementById('btn-start-match')!.addEventListener('click', () => this.game.startMatch());
+  }
+
+  private wireRemoteEvents(): void {
+    document.getElementById('btn-join-room-mode')!.addEventListener('click', () => {
+      const url = new URL(window.location.href);
+      url.searchParams.set('join', '');
+      window.location.href = url.toString();
+    });
+
+    const openQr = () => {
+      if (!this.game.roomHost.roomCode) return;
+      this.game.audio.playUiClick(700);
+      this.el.qrDialog.showModal();
+    };
+    this.el.remoteQrThumb.addEventListener('click', openQr);
+    document.getElementById('btn-enlarge-qr')!.addEventListener('click', openQr);
+    document.getElementById('btn-close-qr')!.addEventListener('click', () => {
+      void closeTopLayerDialog(this.el.qrDialog);
+    });
+
+    document.getElementById('btn-copy-join-url')!.addEventListener('click', async () => {
+      const code = this.game.roomHost.roomCode;
+      if (!code) return;
+      const btn = document.getElementById('btn-copy-join-url')!;
+      try {
+        await navigator.clipboard.writeText(buildJoinUrl(code));
+        btn.textContent = '✅ 已複製連結！';
+        setTimeout(() => { btn.textContent = '📋 複製加入連結'; }, 1800);
+      } catch {
+        btn.textContent = '請直接複製上方網址';
+      }
+    });
+
+    document.getElementById('btn-refresh-room')!.addEventListener('click', () => {
+      this.game.audio.playUiClick(650);
+      this.game.refreshRemoteRoom();
+    });
+  }
+
+  public onRemoteLobbyChange(state: RemoteLobbyState): void {
+    this.el.remoteLobbyBar.classList.toggle('hidden', !state.active);
+    if (!state.active) return;
+
+    this.el.p1NameInput.value = this.game.p1Name;
+    this.el.p2NameInput.value = this.game.p2Name;
+
+    if (state.error) {
+      this.el.remoteRoomCode.textContent = 'ERR';
+      this.el.remoteP1Badge.textContent = state.error.slice(0, 18);
+      return;
+    }
+
+    const code = state.roomCode || '....';
+    this.el.remoteRoomCode.textContent = code;
+    this.el.qrModalCode.textContent = code;
+
+    if (state.roomCode && state.roomCode !== this.lastQrRoomCode) {
+      this.lastQrRoomCode = state.roomCode;
+      const joinUrl = buildJoinUrl(state.roomCode);
+      this.el.qrModalUrl.textContent = joinUrl;
+      void QRCode.toDataURL(joinUrl, {
+        width: 320,
+        margin: 1,
+        color: { dark: '#0f172a', light: '#ffffff' },
+      }).then((dataUrl) => {
+        this.el.remoteQrThumb.src = dataUrl;
+        this.el.qrModalImg.src = dataUrl;
+      });
+    }
+
+    this.el.remoteP1Badge.className = `peer-badge p1 ${state.p1Connected ? 'connected' : ''}`;
+    this.el.remoteP1Badge.textContent = state.p1Connected
+      ? `📱 ${this.game.p1Name} ${state.p1Ready ? '✅' : '選角中'}`
+      : '⏳ P1 等待掃碼';
+
+    this.el.remoteP2Badge.className = `peer-badge p2 ${state.p2Connected ? 'connected' : ''}`;
+    this.el.remoteP2Badge.textContent = state.p2Connected
+      ? `📱 ${this.game.p2Name} ${state.p2Ready ? '✅' : '選角中'}`
+      : '⏳ P2 等待 (AI代打)';
   }
 
   private syncSegmentedButtons(): void {
@@ -654,12 +750,17 @@ export class UIManager {
     this.el.victoryScreen.classList.toggle('hidden', phase !== 'GAMEOVER');
 
     if (phase === 'LAUNCH') {
+      if (this.el.qrDialog.open) void closeTopLayerDialog(this.el.qrDialog);
       this.el.launchP1Name.textContent = this.game.p1Name;
       this.el.launchP2Name.textContent = this.game.p2Name;
       this.el.launchP1Status.textContent = '';
       this.el.launchP2Status.textContent = '';
+      const isRemote = this.game.controlMode === 'remote';
       this.el.launchP1Panel.classList.toggle('hidden', this.game.controlMode === 'ai_vs_ai');
-      this.el.launchP2Panel.classList.toggle('hidden', this.game.controlMode !== 'p1_vs_p2');
+      this.el.launchP2Panel.classList.toggle(
+        'hidden',
+        this.game.controlMode !== 'p1_vs_p2' && !(isRemote && this.game.roomHost.isPlayerConnected(2))
+      );
       this.el.btnLaunchP1.disabled = false;
       this.el.btnLaunchP2.disabled = false;
     }
@@ -670,9 +771,17 @@ export class UIManager {
       this.buildHudRosterPips();
 
       const mode = this.game.controlMode;
-      this.el.p1TouchPad.classList.toggle('hidden', mode === 'ai_vs_ai');
-      this.el.p2TouchPad.classList.toggle('hidden', mode !== 'p1_vs_p2');
-      this.el.spectatorBadge.classList.toggle('hidden', mode !== 'ai_vs_ai');
+      if (mode === 'remote') {
+        this.el.p1TouchPad.classList.add('hidden');
+        this.el.p2TouchPad.classList.add('hidden');
+        this.el.spectatorBadge.classList.remove('hidden');
+        this.el.spectatorBadge.textContent = `📱 手機無線連線對戰中 (房號 ${this.game.roomHost.roomCode}) • 按 C 切換鏡頭`;
+      } else {
+        this.el.p1TouchPad.classList.toggle('hidden', mode === 'ai_vs_ai');
+        this.el.p2TouchPad.classList.toggle('hidden', mode !== 'p1_vs_p2');
+        this.el.spectatorBadge.classList.toggle('hidden', mode !== 'ai_vs_ai');
+        this.el.spectatorBadge.textContent = 'AI 自動觀戰中 • 按 C 切換鏡頭';
+      }
     }
   }
 

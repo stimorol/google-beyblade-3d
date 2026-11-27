@@ -1,9 +1,20 @@
-import { GameController } from './core/GameController';
-import { UIManager } from './ui/UIManager';
+async function bootstrap(): Promise<void> {
+  const params = new URLSearchParams(window.location.search);
 
-function bootstrap(): void {
+  // Kahoot-style Mobile Controller Mode: skips downloading & initializing Three.js completely!
+  if (params.has('join')) {
+    const { ControllerApp } = await import('./ui/ControllerApp');
+    new ControllerApp(params.get('join') ?? '');
+    return;
+  }
+
   const container = document.getElementById('game-canvas');
   if (!container) return;
+
+  const [{ GameController }, { UIManager }] = await Promise.all([
+    import('./core/GameController'),
+    import('./ui/UIManager'),
+  ]);
 
   const ui = new UIManager();
   const game = new GameController(container, {
@@ -19,10 +30,11 @@ function bootstrap(): void {
     onPauseChange: (paused) => ui.onPauseChange(paused),
     onCameraModeChange: (mode) => ui.onCameraModeChange(mode),
     onMatchFinished: (stats) => ui.onMatchFinished(stats),
+    onRemoteLobbyChange: (state) => ui.onRemoteLobbyChange(state),
   });
 
   ui.bindController(game);
   game.init();
 }
 
-bootstrap();
+void bootstrap();

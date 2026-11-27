@@ -4,7 +4,7 @@ export type TopType = 'attack' | 'defense' | 'stamina' | 'balance';
 
 export type ArenaId = 'googleplex' | 'cyber' | 'olympus';
 
-export type ControlMode = 'p1_vs_ai' | 'p1_vs_p2' | 'ai_vs_ai';
+export type ControlMode = 'p1_vs_ai' | 'p1_vs_p2' | 'ai_vs_ai' | 'remote';
 
 export type MatchFormat = '3v3' | '1v1';
 

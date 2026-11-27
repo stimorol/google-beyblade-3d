@@ -6,6 +6,7 @@
   <meta name="color-scheme" content="light dark" />
   <title>Google 陀螺生死鬥</title>
   <link rel="stylesheet" href="/src/styles/main.css" />
+  <link rel="stylesheet" href="/src/styles/controller.css" />
 </head>
 <body>
   <div id="game-canvas" aria-label="3D 戰鬥陀螺競技場"></div>
@@ -51,6 +52,7 @@
           <button type="button" class="seg-btn active" data-control="p1_vs_ai">1P vs AI</button>
           <button type="button" class="seg-btn" data-control="p1_vs_p2">雙人同機</button>
           <button type="button" class="seg-btn" data-control="ai_vs_ai">AI 觀戰</button>
+          <button type="button" class="seg-btn" data-control="remote">📱 手機連線</button>
         </div>
 
         <!-- Arena Switcher -->
@@ -59,6 +61,8 @@
           <button type="button" class="seg-btn" data-arena="cyber">Cyber 暗夜</button>
           <button type="button" class="seg-btn" data-arena="olympus">Olympus 懸崖</button>
         </div>
+
+        <button type="button" id="btn-join-room-mode" class="mini-btn" title="切換為手機無線手把輸入房號加入">📱 加入房間</button>
 
         <button type="button" id="btn-open-settings" class="icon-btn" title="音效與戰績紀錄" aria-label="音效與戰績紀錄">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
@@ -80,9 +84,25 @@
       </aside>
 
       <div class="menu-center-col pointer-none">
-        <div id="arena-spec-pill" class="arena-pill glass-panel">
-          <strong id="arena-spec-name">Googleplex 明亮齒輪館</strong>
-          <span id="arena-spec-tag">X-DASH 齒軌 ＋ 雙淘汰口</span>
+        <div style="display:flex;flex-direction:column;align-items:center;gap:8px">
+          <div id="arena-spec-pill" class="arena-pill glass-panel">
+            <strong id="arena-spec-name">Googleplex 明亮齒輪館</strong>
+            <span id="arena-spec-tag">X-DASH 齒軌 ＋ 雙淘汰口</span>
+          </div>
+
+          <!-- Kahoot-style Wireless Room Lobby Bar (visible in 📱 手機連線 mode) -->
+          <div id="remote-lobby-bar" class="remote-lobby-bar glass-panel hidden">
+            <img id="remote-qr-thumb" class="remote-qr-thumb" alt="掃碼加入房間" title="點擊放大 QR Code" />
+            <div class="remote-code-box">
+              <small>手機掃碼或輸入房號</small>
+              <strong id="remote-room-code">----</strong>
+            </div>
+            <div class="remote-peers">
+              <span id="remote-p1-badge" class="peer-badge p1">⏳ P1 等待加入</span>
+              <span id="remote-p2-badge" class="peer-badge p2">⏳ P2 等待 (AI代打)</span>
+            </div>
+            <button type="button" id="btn-enlarge-qr" class="mini-btn" title="投影放大 QR Code">放大</button>
+          </div>
         </div>
 
         <div id="start-cta-wrap" class="start-cta-wrap hidden">
@@ -390,6 +410,25 @@
           <div id="profile-stats-view" class="profile-stats"></div>
         </div>
         <div class="copyright-bar copyright-full">Copyright © 2026 Hao · GEG Taiwan. All Rights Reserved.</div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ==================== PROJECTOR QR CODE DIALOG ==================== -->
+  <dialog id="qr-dialog" class="native-dialog" closedby="any" aria-labelledby="qr-dialog-title">
+    <div class="dialog-shell">
+      <div class="dialog-head">
+        <h2 id="qr-dialog-title">手機掃碼加入對戰室</h2>
+        <button type="button" id="btn-close-qr" class="icon-btn" aria-label="關閉">✕</button>
+      </div>
+      <div class="qr-modal-body">
+        <img id="qr-modal-img" class="qr-modal-img" alt="對戰室 QR Code" />
+        <div id="qr-modal-code" class="qr-modal-code">----</div>
+        <div id="qr-modal-url" class="qr-modal-url"></div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;justify-content:center">
+          <button type="button" id="btn-copy-join-url" class="action-chip lg">📋 複製加入連結</button>
+          <button type="button" id="btn-refresh-room" class="action-chip lg">🔄 更換房號</button>
+        </div>
       </div>
     </div>
   </dialog>
