@@ -1,0 +1,399 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="color-scheme" content="light dark" />
+  <title>Google 陀螺生死鬥</title>
+  <link rel="stylesheet" href="/src/styles/main.css" />
+</head>
+<body>
+  <div id="game-canvas" aria-label="3D 戰鬥陀螺競技場"></div>
+
+  <!-- Floating 3D-projected Combat Numbers Layer -->
+  <div id="floating-layer" class="overlay-layer pointer-none" aria-hidden="true"></div>
+
+  <!-- Screen Impact Flash -->
+  <div id="impact-flash" class="overlay-layer pointer-none" aria-hidden="true"></div>
+
+  <!-- Ultimate Cut-In Banner -->
+  <div id="ult-cutin" class="ult-cutin pointer-none" aria-live="polite">
+    <div class="ult-cutin-inner">
+      <img id="ult-cutin-icon" alt="" />
+      <div class="ult-cutin-text">
+        <span id="ult-cutin-owner" class="ult-owner"></span>
+        <strong id="ult-cutin-name" class="ult-name"></strong>
+      </div>
+    </div>
+  </div>
+
+  <!-- Center Dramatic Callout Banner (Countdown / Finish) -->
+  <div id="center-banner" class="center-banner pointer-none hidden" aria-live="assertive">
+    <div id="center-banner-sub" class="banner-sub"></div>
+    <div id="center-banner-main" class="banner-main"></div>
+  </div>
+
+  <!-- ==================== MENU / CHARACTER SELECT UI ==================== -->
+  <section id="menu-screen" class="screen-layer">
+    <!-- Top Centered Hero Game Title & Compact Controls -->
+    <header class="hero-header">
+      <h1 class="game-hero-title">Google 陀螺生死鬥</h1>
+
+      <div class="top-controls glass-panel">
+        <!-- Match Format -->
+        <div class="seg-group" role="group" aria-label="對戰賽制">
+          <button type="button" class="seg-btn active" data-format="3v3">3v3 接力</button>
+          <button type="button" class="seg-btn" data-format="1v1">1v1 單挑</button>
+        </div>
+
+        <!-- Control Mode -->
+        <div class="seg-group" role="group" aria-label="操控模式">
+          <button type="button" class="seg-btn active" data-control="p1_vs_ai">1P vs AI</button>
+          <button type="button" class="seg-btn" data-control="p1_vs_p2">雙人同機</button>
+          <button type="button" class="seg-btn" data-control="ai_vs_ai">AI 觀戰</button>
+        </div>
+
+        <!-- Arena Switcher -->
+        <div class="seg-group arena-group" role="group" aria-label="競技場選擇">
+          <button type="button" class="seg-btn active" data-arena="googleplex">Googleplex</button>
+          <button type="button" class="seg-btn" data-arena="cyber">Cyber 暗夜</button>
+          <button type="button" class="seg-btn" data-arena="olympus">Olympus 懸崖</button>
+        </div>
+
+        <button type="button" id="btn-open-settings" class="icon-btn" title="音效與戰績紀錄" aria-label="音效與戰績紀錄">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M11 5L6 9H2v6h4l5 4V5z"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <!-- Middle Stage Row: Left Team | Clear 3D Center + Arena Pill + Start CTA | Right Team -->
+    <div class="menu-middle pointer-none">
+      <aside class="team-rail rail-left glass-panel" aria-label="玩家一陣容">
+        <div class="rail-header p1-accent">
+          <input type="text" id="p1-name-input" value="PLAYER 1" maxlength="12" aria-label="玩家一名稱" />
+          <button type="button" id="btn-p1-random" class="mini-btn" title="隨機配置 P1">🎲</button>
+        </div>
+        <div id="p1-slots" class="slot-list"></div>
+        <div id="p1-inspector" class="stat-inspector"></div>
+      </aside>
+
+      <div class="menu-center-col pointer-none">
+        <div id="arena-spec-pill" class="arena-pill glass-panel">
+          <strong id="arena-spec-name">Googleplex 明亮齒輪館</strong>
+          <span id="arena-spec-tag">X-DASH 齒軌 ＋ 雙淘汰口</span>
+        </div>
+
+        <div id="start-cta-wrap" class="start-cta-wrap hidden">
+          <button type="button" id="btn-start-match" class="btn-primary-cta">
+            開戰！
+          </button>
+        </div>
+      </div>
+
+      <aside class="team-rail rail-right glass-panel" aria-label="玩家二陣容">
+        <div class="rail-header p2-accent">
+          <input type="text" id="p2-name-input" value="PLAYER 2" maxlength="12" aria-label="玩家二名稱" />
+          <button type="button" id="btn-p2-random" class="mini-btn" title="隨機配置 P2">🎲</button>
+        </div>
+        <div id="p2-slots" class="slot-list"></div>
+        <div id="p2-inspector" class="stat-inspector"></div>
+      </aside>
+    </div>
+
+    <!-- Bottom Roster Selection Dock -->
+    <footer class="roster-dock glass-panel">
+      <div class="dock-head">
+        <div id="select-turn-badge" class="turn-badge p1-turn">P1 選擇第 1 顆陀螺</div>
+        <div class="dock-actions">
+          <button type="button" id="btn-random-all" class="action-chip">🎲 雙方隨機</button>
+          <button type="button" id="btn-open-upload" class="action-chip upload-chip">＋ 自訂圖片陀螺</button>
+        </div>
+      </div>
+      <div id="character-grid" class="character-grid" role="list"></div>
+      <div class="copyright-bar">Copyright © 2026 Hao · GEG Taiwan. All Rights Reserved.</div>
+    </footer>
+  </section>
+
+  <!-- ==================== LAUNCH MINI-GAME OVERLAY ==================== -->
+  <section id="launch-overlay" class="launch-overlay hidden">
+    <div id="launch-p1-panel" class="launch-panel glass-panel p1-border">
+      <div class="launch-head">
+        <strong id="launch-p1-name">PLAYER 1</strong>
+        <span id="launch-p1-key" class="key-hint">SPACE 發射</span>
+      </div>
+      <div class="stance-toggle">
+        <button type="button" class="stance-btn active" data-p="1" data-stance="outer">外圈強攻</button>
+        <button type="button" class="stance-btn" data-p="1" data-stance="inner">內圈穩守</button>
+      </div>
+      <div class="power-bar-track">
+        <div class="perfect-zone" style="left:74%;width:15%"></div>
+        <div id="launch-p1-cursor" class="power-cursor"></div>
+      </div>
+      <button type="button" id="btn-launch-p1" class="btn-launch p1-bg">拉繩鎖定！</button>
+      <div id="launch-p1-status" class="launch-status"></div>
+    </div>
+
+    <div id="launch-p2-panel" class="launch-panel glass-panel p2-border">
+      <div class="launch-head">
+        <strong id="launch-p2-name">PLAYER 2</strong>
+        <span id="launch-p2-key" class="key-hint">ENTER 發射</span>
+      </div>
+      <div class="stance-toggle">
+        <button type="button" class="stance-btn active" data-p="2" data-stance="outer">外圈強攻</button>
+        <button type="button" class="stance-btn" data-p="2" data-stance="inner">內圈穩守</button>
+      </div>
+      <div class="power-bar-track">
+        <div class="perfect-zone" style="left:74%;width:15%"></div>
+        <div id="launch-p2-cursor" class="power-cursor"></div>
+      </div>
+      <button type="button" id="btn-launch-p2" class="btn-launch p2-bg">拉繩鎖定！</button>
+      <div id="launch-p2-status" class="launch-status"></div>
+    </div>
+  </section>
+
+  <!-- ==================== BATTLE HUD ==================== -->
+  <section id="battle-hud" class="battle-hud hidden">
+    <div class="hud-top">
+      <!-- P1 Status -->
+      <div class="fighter-hud p1-hud">
+        <div class="fighter-meta">
+          <strong id="hud-p1-player">PLAYER 1</strong>
+          <span id="hud-p1-top" class="top-tag">Chrome</span>
+          <span id="hud-p1-hp-num" class="hp-num">1200 / 1200</span>
+        </div>
+        <div class="hp-bar-outer skew-left">
+          <div id="hud-p1-hp-trail" class="hp-trail"></div>
+          <div id="hud-p1-hp-fill" class="hp-fill p1-fill"></div>
+        </div>
+        <div class="sub-meters">
+          <div class="rpm-meter">
+            <span id="hud-p1-rpm">8,200 RPM</span>
+            <div class="mini-track"><div id="hud-p1-rpm-fill" class="rpm-fill"></div></div>
+          </div>
+          <div class="energy-meters">
+            <div class="dash-track" title="衝刺能量"><div id="hud-p1-dash-fill" class="dash-fill"></div></div>
+            <div id="hud-p1-ult-wrap" class="ult-track" title="必殺技量表">
+              <div id="hud-p1-ult-fill" class="ult-fill"></div>
+              <span id="hud-p1-ult-label" class="ult-label">ULT 0%</span>
+            </div>
+          </div>
+        </div>
+        <div id="hud-p1-roster" class="hud-roster"></div>
+      </div>
+
+      <!-- Center Match Clock & Quick Tools -->
+      <div class="hud-center glass-panel">
+        <div id="hud-timer" class="match-clock">00:00</div>
+        <div class="hud-tools">
+          <button type="button" id="btn-cam-mode" class="tool-btn" title="切換鏡頭 (C)">動態鏡</button>
+          <button type="button" id="btn-pause" class="tool-btn" title="暫停 (P)">暫停</button>
+          <button type="button" id="btn-quick-mute" class="tool-btn" title="靜音切換">🔊</button>
+          <button type="button" id="btn-hud-menu" class="tool-btn danger-txt" title="回選角">離開</button>
+        </div>
+      </div>
+
+      <!-- P2 Status -->
+      <div class="fighter-hud p2-hud">
+        <div class="fighter-meta right-align">
+          <span id="hud-p2-hp-num" class="hp-num">1200 / 1200</span>
+          <span id="hud-p2-top" class="top-tag">Gemini</span>
+          <strong id="hud-p2-player">PLAYER 2</strong>
+        </div>
+        <div class="hp-bar-outer skew-right">
+          <div id="hud-p2-hp-trail" class="hp-trail right-origin"></div>
+          <div id="hud-p2-hp-fill" class="hp-fill p2-fill right-origin"></div>
+        </div>
+        <div class="sub-meters">
+          <div class="energy-meters">
+            <div id="hud-p2-ult-wrap" class="ult-track" title="必殺技量表">
+              <div id="hud-p2-ult-fill" class="ult-fill"></div>
+              <span id="hud-p2-ult-label" class="ult-label">ULT 0%</span>
+            </div>
+            <div class="dash-track" title="衝刺能量"><div id="hud-p2-dash-fill" class="dash-fill"></div></div>
+          </div>
+          <div class="rpm-meter right-align">
+            <div class="mini-track"><div id="hud-p2-rpm-fill" class="rpm-fill"></div></div>
+            <span id="hud-p2-rpm">8,200 RPM</span>
+          </div>
+        </div>
+        <div id="hud-p2-roster" class="hud-roster right-align"></div>
+      </div>
+    </div>
+
+    <!-- Compact Keyboard Legend / Touch Action Pads -->
+    <div id="controls-bar" class="controls-bar">
+      <div id="p1-touch-pad" class="touch-pad p1-pad">
+        <div class="dpad" data-player="1">
+          <button type="button" class="dp up" data-dir="up" aria-label="P1 上">▲</button>
+          <button type="button" class="dp left" data-dir="left" aria-label="P1 左">◀</button>
+          <button type="button" class="dp right" data-dir="right" aria-label="P1 右">▶</button>
+          <button type="button" class="dp down" data-dir="down" aria-label="P1 下">▼</button>
+        </div>
+        <div class="action-btns">
+          <button type="button" id="btn-p1-dash" class="act-btn dash-btn">衝刺<small>SPACE</small></button>
+          <button type="button" id="btn-p1-ult" class="act-btn ult-btn" disabled>必殺<small>E</small></button>
+        </div>
+      </div>
+
+      <div id="spectator-badge" class="spectator-badge glass-panel hidden">
+        AI 自動觀戰中 • 按 C 切換鏡頭
+      </div>
+
+      <div id="p2-touch-pad" class="touch-pad p2-pad hidden">
+        <div class="action-btns">
+          <button type="button" id="btn-p2-ult" class="act-btn ult-btn" disabled>必殺<small>ENTER</small></button>
+          <button type="button" id="btn-p2-dash" class="act-btn dash-btn">衝刺<small>SHIFT</small></button>
+        </div>
+        <div class="dpad" data-player="2">
+          <button type="button" class="dp up" data-dir="up" aria-label="P2 上">▲</button>
+          <button type="button" class="dp left" data-dir="left" aria-label="P2 左">◀</button>
+          <button type="button" class="dp right" data-dir="right" aria-label="P2 右">▶</button>
+          <button type="button" class="dp down" data-dir="down" aria-label="P2 下">▼</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ==================== PAUSE OVERLAY ==================== -->
+  <div id="pause-overlay" class="modal-backdrop hidden">
+    <div class="pause-card glass-panel">
+      <h2>暫停中</h2>
+      <div class="pause-actions">
+        <button type="button" id="btn-resume" class="btn-primary-cta sm">繼續對戰</button>
+        <button type="button" id="btn-pause-restart" class="action-chip lg">重新開局</button>
+        <button type="button" id="btn-pause-menu" class="action-chip lg">返回選角</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ==================== VICTORY & BATTLE REPORT OVERLAY ==================== -->
+  <section id="victory-screen" class="victory-screen hidden">
+    <div class="victory-card glass-panel">
+      <div id="victory-eyebrow" class="victory-eyebrow">THE WINNER IS</div>
+      <h2 id="victory-winner-name" class="victory-name">PLAYER 1</h2>
+      <div id="victory-scoreline" class="victory-scoreline"></div>
+
+      <div id="report-grid" class="report-grid"></div>
+      <div id="report-rounds" class="report-rounds"></div>
+
+      <div class="victory-actions">
+        <button type="button" id="btn-rematch" class="btn-primary-cta sm">原陣容再戰</button>
+        <button type="button" id="btn-export-png" class="action-chip lg">📸 下載戰報 PNG</button>
+        <button type="button" id="btn-back-select" class="action-chip lg">重新選角</button>
+      </div>
+      <div class="copyright-bar">Copyright © 2026 Hao · GEG Taiwan. All Rights Reserved.</div>
+    </div>
+  </section>
+
+  <!-- ==================== CUSTOM IMAGE FORGE DIALOG (Native <dialog closedby="any">) ==================== -->
+  <dialog id="upload-dialog" class="native-dialog" closedby="any" aria-labelledby="upload-dialog-title">
+    <div class="dialog-shell">
+      <div class="dialog-head">
+        <h2 id="upload-dialog-title">自訂圖片陀螺鍛造</h2>
+        <button type="button" id="btn-close-upload" class="icon-btn" aria-label="關閉">✕</button>
+      </div>
+
+      <div class="forge-body">
+        <div class="forge-left">
+          <label class="file-dropzone" for="custom-file-input">
+            <canvas id="forge-preview-canvas" width="256" height="256"></canvas>
+            <span id="forge-drop-hint">點擊選擇圖片（PNG / JPG / WebP）</span>
+          </label>
+          <input type="file" id="custom-file-input" accept="image/*" hidden />
+
+          <div class="forge-bg-controls">
+            <label class="toggle-row">
+              <input type="checkbox" id="forge-remove-bg" checked />
+              <span>智慧自動去背</span>
+            </label>
+            <label class="slider-row">
+              <span>去背門檻 <b id="forge-tol-val">36</b></span>
+              <input type="range" id="forge-tolerance" min="0" max="85" value="36" />
+            </label>
+          </div>
+        </div>
+
+        <div class="forge-right">
+          <label class="field-label">
+            <span>陀螺名稱</span>
+            <input type="text" id="forge-name" maxlength="14" placeholder="輸入自訂名稱" />
+          </label>
+
+          <div class="forge-stats" id="forge-stats-bars"></div>
+
+          <div class="forge-selectors">
+            <label class="field-label">
+              <span>必殺技類型</span>
+              <select id="forge-type">
+                <option value="attack">攻擊型 — 過載破軍衝擊</option>
+                <option value="defense">防禦型 — 絕對力場護盾</option>
+                <option value="stamina">持久型 — 極限吸轉超頻</option>
+                <option value="balance">平衡型 — 全能星芒覺醒</option>
+              </select>
+            </label>
+            <label class="field-label">
+              <span>旋轉方向</span>
+              <select id="forge-spin">
+                <option value="1">↻ 右旋（高彈擊）</option>
+                <option value="-1">↺ 左旋（逆旋吸轉）</option>
+              </select>
+            </label>
+          </div>
+
+          <button type="button" id="btn-confirm-forge" class="btn-primary-cta sm full-w" disabled>
+            加入目前隊伍
+          </button>
+        </div>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- ==================== SETTINGS & LIFETIME STATS DIALOG ==================== -->
+  <dialog id="settings-dialog" class="native-dialog" closedby="any" aria-labelledby="settings-dialog-title">
+    <div class="dialog-shell">
+      <div class="dialog-head">
+        <h2 id="settings-dialog-title">音效與對戰紀錄</h2>
+        <button type="button" id="btn-close-settings" class="icon-btn" aria-label="關閉">✕</button>
+      </div>
+
+      <div class="settings-body">
+        <div class="settings-section">
+          <h3>音量控制</h3>
+          <div class="audio-row">
+            <button type="button" id="btn-toggle-sfx" class="mini-btn">SFX 🔊</button>
+            <input type="range" id="slider-sfx" min="0" max="100" value="78" aria-label="音效音量" />
+            <span id="val-sfx">78%</span>
+          </div>
+          <div class="audio-row">
+            <button type="button" id="btn-toggle-bgm" class="mini-btn">BGM 🎵</button>
+            <input type="range" id="slider-bgm" min="0" max="100" value="42" aria-label="背景音樂音量" />
+            <span id="val-bgm">42%</span>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <h3>操作鍵位</h3>
+          <div class="keymap-grid">
+            <div><b>P1</b>：WASD 走位 · Space 發射/衝刺 · E 必殺技</div>
+            <div><b>P2</b>：方向鍵 走位 · Shift 衝刺 · Enter 發射/必殺技</div>
+            <div><b>系統</b>：C 切換視角 · P 暫停 · 選角頁可拖曳 360° 預覽</div>
+          </div>
+        </div>
+
+        <div class="settings-section">
+          <div class="section-row">
+            <h3>本機生涯戰績</h3>
+            <button type="button" id="btn-reset-records" class="mini-btn danger-txt">清除紀錄</button>
+          </div>
+          <div id="profile-stats-view" class="profile-stats"></div>
+        </div>
+        <div class="copyright-bar copyright-full">Copyright © 2026 Hao · GEG Taiwan. All Rights Reserved.</div>
+      </div>
+    </div>
+  </dialog>
+
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>
